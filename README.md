@@ -28,8 +28,8 @@ python agent.py
 
 ### 4. Simulate a bad deploy (Terminal 3)
 ```bash
-# This breaks the app by setting status to "down"
-echo '{"version": "2.0", "status": "down"}' > demo_app.json
+# This breaks the app: a rate limit of 0 throttles every request
+printf '{"version": "3.3", "rate_limit_per_sec": 0}' > demo_app.json
 ```
 
 ### 5. Watch the magic
@@ -44,8 +44,27 @@ The agent will:
 Then verify the fix:
 ```bash
 curl http://localhost:5000/health
-# → {"status": "healthy", "version": "1.0"}
+# → {"status": "healthy", "version": "3.2"}
 ```
+
+## The demo config (multi-knob, like a real service)
+
+The watched file is a realistic settings blob, not a single switch:
+
+```json
+{
+  "version": "3.2",
+  "feature_flags": {"new_checkout": false, "dark_mode": true},
+  "rate_limit_per_sec": 100,
+  "db_pool_size": 20
+}
+```
+
+`/health` returns **200** only when every knob is safe, and **500** when any
+one is dangerous — e.g. `rate_limit_per_sec: 0` (everything throttled),
+`db_pool_size: 0` (no DB connections), or `feature_flags.new_checkout: true`
+(known-buggy path). The agent never needs to know *which* knob broke it — it
+restores the last known good file wholesale and the service re-reads it.
 
 ## File Structure
 
@@ -61,7 +80,8 @@ curl http://localhost:5000/health
 ├── reasoning.py        # LLM-powered explanations (optional)
 ├── config.py           # Centralized settings (env vars + .env)
 ├── test_server.py      # Demo Flask app (caching + /reload + canary-capable)
-├── smoke_test.py       # Framework-free test suite (12 checks)
+├── dashboard.py        # Live demo dashboard (make dash): health card, pipeline, feed
+├── smoke_test.py       # Framework-free test suite (14 checks)
 ├── demo_app.json       # Config file the agent watches
 ├── requirements.txt    # Python deps
 ├── .env.example        # Env var template
@@ -130,7 +150,7 @@ CACHE_CONFIG=1 python test_server.py
 RELOAD_METHOD=http python agent.py
 
 # Terminal 3 — break it; the agent rolls back AND reloads, service recovers
-printf '{"version": "2.0", "status": "down"}' > demo_app.json
+printf '{"version": "3.3", "rate_limit_per_sec": 0}' > demo_app.json
 curl http://localhost:5000/health   # → healthy again
 ```
 
@@ -165,19 +185,35 @@ CONFIG_PATH=./demo_app.canary.json DEMO_PORT=5001 python test_server.py
 GATE_MODE=on python agent.py
 
 # Terminal 4 — propose a config
-printf '{"version": "2.0", "status": "down"}' > demo_app.staged.json   # REJECTED
-printf '{"version": "2.0", "status": "up"}'  > demo_app.staged.json   # promoted
+printf '{"version": "3.3", "rate_limit_per_sec": 0}'   > demo_app.staged.json   # REJECTED
+printf '{"version": "3.3", "rate_limit_per_sec": 150}' > demo_app.staged.json   # promoted
 ```
 
 ## Demo tooling
 
 `Makefile` + `reset_demo.sh` + `DEMO_RUNBOOK.md` exist so the judged pitch is
-reproducible: `make reset` restores a clean v1.0 state, `make stop` also kills
+reproducible: `make reset` restores a clean v3.2 state, `make stop` also kills
 agent/server processes, and the runbook scripts five scenarios (classic heal,
 atomic-rename heal, delete heal, reload strategies, backup-poisoning fix) with
 exact commands and fallback lines. For a fast demo the agent can run with
 speed flags — `make demoagent` (SETTLE_PERIOD=1 GRACE_PERIOD=8
 HEALTH_RETRIES=1 HEALTH_RETRY_DELAY=1).
+
+**Live dashboard:** `make dash` starts the server, the agent (writing to
+`agent.log`), and a single-page dashboard at **http://localhost:8000** — a big
+health card (green → red the moment a bad deploy lands), a 7-step pipeline
+indicator (`detect → settle → probe → rollback → reload → verify → alert`),
+the live event feed (auto-scrolls, but pauses when you scroll up to read —
+click "resume" to follow again), a **🧠 AI POST-MORTEM panel** that surfaces
+the Groq-generated reasoning as its own card below the feed (never blocking
+the heal), a stats bar (rollbacks / escalations / forensics / stand-down),
+💥 Break / 🚦 Bad deploy / ✅ Good deploy / ♻️ Reset buttons, and a
+**DEPLOYMENT SCENARIOS** chip row — ⚡ rate limit, 🗄️ DB pool, 🚩 feature
+flag, 🧨 malformed JSON, 🔀 atomic rename, 🗑️ delete file — each breaking
+the deploy a different way (knob, write style, or watchdog event) while the
+agent heals them all. Zero build step — one HTML file, vanilla JS, no npm.
+The dashboard is a pure reader — if it crashes, the demo still works in
+terminals.
 
 ## Health Check Modes
 

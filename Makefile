@@ -1,7 +1,7 @@
 # Self-Healing SRE Agent — demo helpers
 PY ?= ./.venv/bin/python
 
-.PHONY: setup reset stop smoke server canary agent
+.PHONY: setup reset stop smoke server canary agent demoagent dash
 
 ## Create the venv and install dependencies
 setup:
@@ -34,3 +34,10 @@ agent:
 ## The agent with fast flags for a tight demo (~5s heals vs ~15-20s)
 demoagent:
 	SETTLE_PERIOD=1 GRACE_PERIOD=8 HEALTH_RETRIES=1 HEALTH_RETRY_DELAY=1 $(PY) agent.py
+
+## Live dashboard demo: server + agent (-> agent.log) + dashboard on :8000
+## Ctrl+C stops the dashboard; `make stop` kills the rest
+dash:
+	setsid nohup $(PY) test_server.py > server.log 2>&1 < /dev/null &
+	setsid nohup $(PY) -u agent.py > agent.log 2>&1 < /dev/null &
+	$(PY) dashboard.py

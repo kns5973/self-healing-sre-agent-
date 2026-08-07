@@ -85,6 +85,20 @@ class AgentHandler(FileSystemEventHandler):
     def _is_target(path, target):
         return bool(path) and os.path.abspath(path) == os.path.abspath(target)
 
+    def _prep_self_write(self, path):
+        """Mark that we are about to write `path` ourselves.
+
+        Recorded BEFORE the write so the write's own watchdog event is
+        suppressed even if it races the post-write marker — previously the
+        event could arrive before _remember_self_write ran and slip past
+        both suppression and the debounce window, causing a phantom second
+        heal cycle. mtime_ns=None means "hard window only" until the write
+        lands and _remember_self_write records the real mtime.
+        """
+        key = self._key(path)
+        with self._lock:
+            self._self_write[key] = (None, time.time())
+
     def _remember_self_write(self, path):
         key = self._key(path)
         try:
@@ -115,6 +129,11 @@ class AgentHandler(FileSystemEventHandler):
                 return False
             if age < 1.5:
                 return True  # hard window — suppress regardless of mtime
+        if mtime_ns is None:
+            # Pre-write marker whose real write never confirmed — stale
+            with self._lock:
+                self._self_write.pop(key, None)
+            return False
         try:
             return os.stat(path).st_mtime_ns == mtime_ns
         except OSError:
@@ -249,6 +268,7 @@ class AgentHandler(FileSystemEventHandler):
             diff = make_diff(last_good_text, broken_snapshot)
 
             broken_path = save_broken_version()
+            self._prep_self_write(TARGET_FILE)  # suppress our own write's event
             action = rollback()
             print(f"  ✅ Rollback complete: {action}")
 
@@ -273,7 +293,7 @@ class AgentHandler(FileSystemEventHandler):
             mark_last_good(state, TARGET_FILE)
             save_state(state)
 
-            reasoning = self._bounded_reasoning(reason, broken_snapshot)
+            reasoning = self._bounded_reasoning(reason, broken_snapshot, diff)
             full_reason = f"{reason}\n\n🧠 Agent reasoning:\n{reasoning}"
             if recurring:
                 full_reason += f"\n🚨 Escalated: same broken config seen ≥{MAX_ROLLBACKS} times."
@@ -287,12 +307,12 @@ class AgentHandler(FileSystemEventHandler):
             except Exception:
                 pass
 
-    def _bounded_reasoning(self, reason: str, snapshot: str, timeout: float = 6.0) -> str:
+    def _bounded_reasoning(self, reason: str, snapshot: str, diff: str = "", timeout: float = 6.0) -> str:
         """LLM reasoning that never blocks the heal/alert path for long."""
         out = {}
 
         def run():
-            out["r"] = generate_reasoning(reason, snapshot)
+            out["r"] = generate_reasoning(reason, snapshot, diff)
 
         t = threading.Thread(target=run, daemon=True)
         t.start()

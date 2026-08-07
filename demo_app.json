@@ -1,4 +1,9 @@
 {
-  "version": "1.0",
-  "status": "up"
+  "version": "3.2",
+  "feature_flags": {
+    "new_checkout": false,
+    "dark_mode": true
+  },
+  "rate_limit_per_sec": 100,
+  "db_pool_size": 20
 }

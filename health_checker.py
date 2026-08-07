@@ -52,7 +52,15 @@ def probe(url: str, expected: int, timeout: float, retries: int, delay: float,
                 else:
                     return True, f"HTTP {resp.status_code} OK"
             else:
+                # Surface the service's OWN diagnosis (e.g. the /health body's
+                # "reason" field) so the alert/LLM know WHICH knob broke
                 last_reason = f"HTTP {resp.status_code} (expected {expected})"
+                try:
+                    body = resp.json()
+                    if isinstance(body, dict) and body.get("reason"):
+                        last_reason += f" — {body['reason']}"
+                except (ValueError, AttributeError):
+                    pass
         except requests.ConnectionError as e:
             last_reason = f"Connection refused: {e}"
         except requests.Timeout:

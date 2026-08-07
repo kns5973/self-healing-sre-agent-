@@ -2,7 +2,7 @@
 
 > **One-liner:** An autonomous agent that guards a config file with **two defense layers** — a *release gate* that rejects a bad config before it ever goes live, and a *self-healer* that detects, rolls back, reloads, and verifies recovery when a bad change slips through anyway — with memory, escalation, Slack alerts, and an LLM-written post-mortem.
 >
-> **Status:** Hackathon-grade, works end-to-end, 5 iterations since the original build (see [Change Log](#10-change-log)). Smoke-tested **12/12**.
+> **Status:** Hackathon-grade, works end-to-end, 7 iterations since the original build (see [Change Log](#10-change-log)). Smoke-tested **14/14**.
 > **Intended use of this doc:** orient anyone reviewing the project and collect ideas for the next iteration.
 
 ---
@@ -30,11 +30,11 @@ python test_server.py                     # Flask app on :5000, reads demo_app.j
 python agent.py                           # watches demo_app.json
 
 # Terminal 3 — simulate a bad deploy
-echo '{"version": "2.0", "status": "down"}' > demo_app.json
+printf '{"version": "3.3", "rate_limit_per_sec": 0}' > demo_app.json
 
 # Watch: agent detects → settles → probe fails → saves forensics →
 # rolls back → reloads → verifies → alerts (console or Slack). Then:
-curl http://localhost:5000/health         # → {"status":"healthy","version":"1.0"}
+curl http://localhost:5000/health         # → {"status":"healthy","version":"3.2"}
 ```
 
 Verified live output from one incident (stateless service, default settings):
@@ -51,10 +51,10 @@ Verified live output from one incident (stateless service, default settings):
 🔔 ALERT ... (Health check failed: HTTP 500 ... Auto-rollback executed + config diff + LLM reasoning)
 ```
 
-> For the judged demo: `make reset && make server` + `make demoagent` (fast ~5s pacing;
-> defaults are ~15–20s per heal) — five scripted scenarios (heal, atomic-rename heal,
-> delete heal, reload strategies, backup-poisoning fix) with exact commands and fallback
-> lines live in **`DEMO_RUNBOOK.md`**.
+> For the judged demo: `make dash` starts server + agent + the **live dashboard**
+> (health card, pipeline indicator, event feed, Break/Reset buttons) on one screen;
+> five scripted scenarios (heal, atomic-rename heal, delete heal, reload strategies,
+> backup-poisoning fix) with exact commands and fallback lines live in **`DEMO_RUNBOOK.md`**.
 
 ---
 
@@ -96,9 +96,10 @@ Verified live output from one incident (stateless service, default settings):
 | `notifier.py` | Console alert fallback, or rich Slack message; `make_diff()` = config diff (`last good` vs `new (broken)`) |
 | `reasoning.py` | Optional Groq LLM post-mortem; bounded (6s join cap), non-blocking, graceful fallback |
 | `config.py` | All settings via env vars; loads `.env` via python-dotenv (shell env wins) |
-| `test_server.py` | Demo Flask service; `CACHE_CONFIG=1` caching, `/reload` endpoint + SIGHUP, canary-capable (`DEMO_PORT`/`CONFIG_PATH`) |
-| `smoke_test.py` | Framework-free test suite — **12 checks**, `python smoke_test.py` |
-| `demo_app.json` | The watched config (`{"version": "1.0", "status": "up"}`) |
+| `test_server.py` | Demo Flask service; multi-knob config judgment (rate limit / DB pool / feature flags), `CACHE_CONFIG=1` caching, `/reload` + SIGHUP, canary-capable (`DEMO_PORT`/`CONFIG_PATH`) |
+| `dashboard.py` | **Live demo dashboard** (`make dash`, :8000): big health card, 7-step pipeline indicator, live event feed (auto-scroll that pauses when you scroll up to read), **🧠 AI POST-MORTEM panel** (extracts the Groq reasoning from the alert block and renders it as its own card), stats bar, 💥 Break / 🚦 Bad deploy / ✅ Good deploy / ♻️ Reset buttons — a pure reader, never load-bearing; zero build step, vanilla JS |
+| `smoke_test.py` | Framework-free test suite — **14 checks** (incl. a full-heal-loop incident matrix: 7 broken configs against the real service), `python smoke_test.py` |
+| `demo_app.json` | The watched config — realistic multi-knob settings (`version`, `feature_flags`, `rate_limit_per_sec`, `db_pool_size`); any dangerous value breaks `/health` |
 | `Makefile`, `reset_demo.sh`, `DEMO_RUNBOOK.md` | Demo tooling: `make setup/reset/stop/smoke/server/canary/agent/demoagent`, clean-slate reset, judged-pitch runbook |
 | `context.md` | Original pre-hardening design doc (historical — see changelog for what changed) |
 | `README.md`, `.env.example`, `requirements.txt`, `.gitignore` | Docs, env template, deps, hygiene |
@@ -204,7 +205,7 @@ All settings are env vars with sane defaults; `.env` is loaded automatically (py
 | 3 | Rollback ≠ recovery for caching services | ~~**Fixed**~~ — pluggable `RELOAD_METHOD` + recovery probe; `CACHE_CONFIG=1` demo server |
 | 4 | Single file, single observer | Only one `TARGET_FILE`; no glob/multi-file watching, no per-file health mapping |
 | 5 | `.env` not loaded | ~~**Fixed**~~ — python-dotenv loads `.env` (shell env wins) |
-| 6 | No test suite | Framework-free `smoke_test.py` (12 checks) exists; full pytest still pending |
+| 6 | No test suite | Framework-free `smoke_test.py` (14 checks — incl. the full heal loop per broken-config instance) exists; full pytest still pending |
 | 7 | Reactive only (can't gate a deploy) | ~~**Fixed**~~ — release gate (`GATE_MODE=on`): validate-before-apply, verified live |
 | 8 | No packaging/observability | Runs as a foreground script; no systemd/docker, no structured logs, no liveness check ("who watches the watcher?") |
 | 9 | LLM is a narrator, not a decider | It explains failures; it doesn't help classify rollback vs. fix-forward vs. escalate |
@@ -243,3 +244,10 @@ Roughly ordered by **effort vs. impact** — great discussion material. Everythi
 | Iteration 3 | **Config reload step** — `reload.py` (`none`/`http`/`sighup`/`command`) runs after rollback and gate promote; demo server gains `CACHE_CONFIG=1` caching + `/reload` + SIGHUP |
 | Iteration 4 | **Version-verifying probe** (`VERIFY_CONFIG_VERSION`, fail-closed) fixes backup poisoning; **post-recovery verification** (`✅ Service verified recovered`); **forensics retention** (`FORENSICS_KEEP`); `reset_demo.sh` + `Makefile` + `DEMO_RUNBOOK.md` |
 | Iteration 5 | Docs consistency pass — this overview, README, and `.env.example` brought fully current with the shipped feature set (gate, memory, reload, anti-poisoning); limitations/ideas de-staled |
+| Iteration 6 | **Realistic multi-knob demo config** — `demo_app.json` is now a settings blob (feature flags, rate limit, DB pool) where *any* dangerous knob breaks `/health`, not a `status` switch; **live demo dashboard** (`dashboard.py`, `make dash`): big health card, pipeline-step indicator, live event feed, stats bar, Break/Reset buttons; **fixed a self-write suppression race** (marker now recorded BEFORE the rollback write) that could produce a phantom second heal cycle when the LLM slowed the heal path — re-verified exactly 1 cycle per incident |
+| Iteration 7 | **Dashboard pipeline-classifier fix** — a stale 🔔 alert in the log tail no longer masks a new incident's in-flight stage (position-based scan: the alert banner wins only when no newer line started a fresh cycle); the release-gate cycle now lights up `detect`/`probe` in the pipeline. Verified with 7 synthetic log cases + two back-to-back live incidents (each advanced settle→probe→verify→alert, exactly 1 rollback each) |
+| Iteration 8 | **Automated full-heal-loop tests + health-judgment hardening** — `smoke_test.py` grows to **14 checks** with an **incident matrix**: it boots the real demo service on a random port and drives the *actual* heal cycle against 7 broken config instances (rate limit 0, DB pool −5, buggy flag, malformed JSON, non-numeric knob, boolean knob, deleted file), asserting service recovery, file restore to last-known-good, and exactly one rollback + alert per incident. The loop's wiring is no longer proven only by hand; `test_server.py` also rejects **boolean knobs** (bool-is-int gotcha) so nonsense config fails closed |
+| Iteration 9 | **Dashboard redesign + AI POST-MORTEM panel** — the LLM's Groq reasoning is extracted from the alert block (`_extract_alert`) and rendered as a first-class **🧠 AI POST-MORTEM** card below the feed with a model badge, reason, reasoning, and a "view full alert" expander (diff + action + forensics); the feed's auto-scroll now **pauses when you scroll up** to read history (amber "resume" pill); full visual redesign — glass panels, gradient grid background, glowing hero card, connected pipeline steps, custom scrollbars, micro-animations — still one self-contained HTML file, zero build step, no React (the generic look was a styling problem, not a tech problem) |
+| Iteration 10 | **Reset-safety fix** — a plain `bash reset_demo.sh` used to delete `agent.log` while the agent was still running, orphaning its file descriptor so the log (and the dashboard feed + AI panel) went permanently empty mid-demo. Logs are now removed only by `--kill` mode, after processes stop; plain resets between scenarios preserve the feed. Runbook + run doc updated |
+| Iteration 11 | **Scenario-driven dashboard** — **DEPLOYMENT SCENARIOS** chips (⚡ rate limit, 🗄️ DB pool, 🚩 feature flag, 🧨 malformed JSON, 🔀 atomic rename, 🗑️ delete) each break the deploy a different way (distinct knob, write style — plain vs atomic — or watchdog event) and the agent heals all of them; each scenario uses a **unique version hash** so a multi-scenario demo never accidentally trips escalation (identical configs ≥3× is the deliberate escalation beat). Feed tail raised 30→60 so a **whole heal iteration** (🔍 Change detected → 🔔 alert) stays visible instead of just the alert recap |
+| Iteration 12 | **Distinct, accurate AI post-mortems + no-blink fix** — (1) the probe now surfaces the service's OWN diagnosis (the `/health` body `reason`, e.g. "rate_limit_per_sec=0 — all requests throttled") in the failure reason, so alerts and the LLM know which knob broke; (2) the LLM prompt now receives the **config diff** and explicitly forbids guessing fields (the old prompt's example — "status field was set to 'down'" — was being copied verbatim by the model, producing the same hallucinated message for every incident); (3) the dashboard's AI card renders **only when content changes** — previously it re-rendered every 1.2s poll, replaying the entry animation forever (the blinking bug). Verified: malformed vs delete vs rate-limit now produce three distinct, accurate reasonings |
