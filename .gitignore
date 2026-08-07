@@ -1,0 +1,25 @@
+# Secrets — never commit these
+.env
+
+# Freebuff desktop app internals
+.freebuff/
+
+# Stale original snapshot artifact
+sre-agent.zip
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Agent runtime state & demo artifacts
+agent_state.json
+demo_app.json.backup
+demo_app.json.staged.json
+demo_app.json.canary.json
+demo_app.json.broken.*
+demo_app.json.rejected.*
+*.log
+
+# Atomic-write temp files (temp + os.replace)
+*.tmp.*
